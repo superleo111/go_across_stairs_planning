@@ -1,0 +1,79 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 160
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 30
+    - Class: rviz_default_plugins/Map
+      Enabled: true
+      Name: Height Map
+      Topic:
+        Value: /oriented_field_demo/height_map
+      Alpha: 0.75
+      Draw Behind: true
+      Color Scheme: map
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: Planned Path
+      Topic:
+        Value: /oriented_field_demo/path
+      Color: 255; 220; 40
+      Line Style: Lines
+      Line Width: 0.08
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Static Markers
+      Topic:
+        Value: /oriented_field_demo/static_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Dynamic Markers
+      Topic:
+        Value: /oriented_field_demo/dynamic_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Directional Cost Fields
+      Topic:
+        Value: /oriented_field_demo/oriented_field_markers
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+  Enabled: true
+  Global Options:
+    Background Color: 24; 24; 28
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 18
+      Focal Point:
+        X: 4
+        Y: 5
+        Z: 0
+      Name: Current View
+      Pitch: 1.2
+      Target Frame: map
+      Yaw: 4.8
+    Saved: ~
+Window Geometry:
+  Height: 900
+  Width: 1400
