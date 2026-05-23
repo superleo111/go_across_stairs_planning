@@ -1,0 +1,163 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 20
+      Reference Frame: map
+      Value: true
+    - Alpha: 0.72
+      Class: rviz_default_plugins/Map
+      Color Scheme: map
+      Draw Behind: true
+      Enabled: true
+      Name: Semantic Occupancy Map
+      Topic:
+        Value: /map
+      Update Topic:
+        Value: /map_updates
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Frame Timeout: 15
+      Frames:
+        All Enabled: true
+      Marker Scale: 0.45
+      Name: TF
+      Show Arrows: true
+      Show Axes: true
+      Show Names: true
+      Update Interval: 0
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 255; 255; 255
+      Enabled: true
+      Head Diameter: 0.18
+      Head Length: 0.12
+      Length: 0.20
+      Line Style: Lines
+      Line Width: 0.04
+      Name: Global Path
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.03
+      Pose Color: 255; 255; 255
+      Pose Style: Arrows
+      Radius: 0.03
+      Shaft Diameter: 0.06
+      Shaft Length: 0.14
+      Topic:
+        Value: /low_wall_nav2/global_path
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 0; 230; 210
+      Enabled: true
+      Head Diameter: 0.16
+      Head Length: 0.10
+      Length: 0.15
+      Line Style: Lines
+      Line Width: 0.05
+      Name: Tracker Trail
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.08
+      Pose Color: 0; 230; 210
+      Pose Style: None
+      Radius: 0.03
+      Shaft Diameter: 0.05
+      Shaft Length: 0.12
+      Topic:
+        Value: /low_wall_nav2/trail
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Static Scene
+      Topic:
+        Value: /low_wall_nav2/static_markers
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Moving Vehicle
+      Topic:
+        Value: /low_wall_nav2/dynamic_markers
+      Value: true
+    - Alpha: 1
+      Axes Length: 0.6
+      Axes Radius: 0.04
+      Class: rviz_default_plugins/Pose
+      Color: 255; 140; 20
+      Enabled: true
+      Head Length: 0.18
+      Head Radius: 0.08
+      Name: Current Pose
+      Shaft Length: 0.45
+      Shaft Radius: 0.04
+      Shape: Arrow
+      Topic:
+        Value: /low_wall_nav2/current_pose
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 32; 34; 38
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 9.2
+      Enable Stereo Rendering:
+        Stereo Eye Separation: 0.06
+        Stereo Focal Distance: 1
+        Swap Stereo Eyes: false
+        Value: false
+      Focal Point:
+        X: 1.45
+        Y: 3.85
+        Z: 0.0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.01
+      Pitch: 1.20
+      Target Frame: map
+      Value: Orbit (rviz)
+      Yaw: 3.14
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 920
+  Hide Left Dock: false
+  Hide Right Dock: false
+  QMainWindow State: ""
+  Views:
+    collapsed: false
+  Width: 1280
+  X: 80
+  Y: 60

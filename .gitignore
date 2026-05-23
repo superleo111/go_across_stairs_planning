@@ -1,0 +1,39 @@
+# ROS / colcon build artifacts
+build/
+install/
+log/
+
+# ROS / catkin build artifacts
+devel/
+.catkin_tools/
+.catkin_workspace
+catkin_generated/
+CATKIN_IGNORE
+
+# Generated ROS files
+*.bag
+*.db3
+*.mcap
+*.rosinstall
+*.rosinstall.bak
+
+# Python cache and packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local editor / OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
