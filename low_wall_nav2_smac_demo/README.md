@@ -1,6 +1,14 @@
 # Low-Wall Nav2 Smac ROS2 Demo
 
-这个包是 `../low_wall_nav_demo` 的 ROS2/RViz 集成版。它复用最小原型里的低墙候选生成、SE(2) state lattice A* 调姿规划、跨越动作拼接和墙外导航，再把结果发布成 ROS2 可视化话题，并按理想跟踪假设让车辆一步步沿轨迹移动。
+这个包是 `../low_wall_nav_demo` 的 ROS2/Nav2/RViz 迁移版。它只复用最小原型里的场景几何、低墙候选生成和跨墙动作校验；从起点到低墙前调姿点、以及从低墙外出口到目标点这两段搜索，都通过 Nav2 `planner_server` 完成。
+
+当前配置面向 ROS2 Foxy，使用 Foxy 自带的：
+
+```text
+smac_planner/SmacPlanner
+```
+
+这是 Foxy 里的 SE(2) Smac/Hybrid-A* planner。Foxy 没有 `nav2_smac_planner/SmacPlannerLattice`，如果切到 Humble 或更新版本，再把参数里的 plugin 换回 `nav2_smac_planner/SmacPlannerLattice`。
 
 默认速度约束：
 
@@ -12,7 +20,7 @@ max_angular_speed = 30 deg/s
 ## 话题
 
 ```text
-/map                          nav_msgs/OccupancyGrid，低墙为中等占据，高墙为占据
+/map                          nav_msgs/OccupancyGrid，低墙和高墙都作为 Nav2 障碍发布
 /low_wall_nav2/global_path     nav_msgs/Path，完整规划路径
 /low_wall_nav2/trail           nav_msgs/Path，车辆已经走过的轨迹
 /low_wall_nav2/current_pose    geometry_msgs/PoseStamped，当前理想跟踪位姿
@@ -22,7 +30,25 @@ max_angular_speed = 30 deg/s
 /tf                            map -> base_link
 ```
 
-`config/low_wall_nav2_params.yaml` 里还保留了对应的 Nav2 `nav2_smac_planner/SmacPlannerLattice` 参数块，方便后续把 planner_server 接进真实 Nav2 bringup。当前演示节点负责低墙语义和穿墙候选选择，因为标准 OccupancyGrid 无法直接表达“只有正对低墙才允许跨越”的语义约束。
+`demo.launch.py` 会启动 `nav2_planner/planner_server` 和 `nav2_lifecycle_manager/lifecycle_manager`。demo 节点通过 `nav2_msgs/action/ComputePathToPose` 调 `/compute_path_to_pose`，指定 `planner_id=GridBased`，也就是参数文件里的 `smac_planner/SmacPlanner`。
+
+完整流程：
+
+```text
+1. demo 节点生成低墙地图并发布 /map
+2. planner_server 使用 StaticLayer 接收 /map
+3. demo 节点沿低墙采样候选 P_align_in / P_cross / P_exit_out
+4. 对靠近目标的候选调用 Nav2 ComputePathToPose:
+   start -> P_align_in
+5. 选择 Nav2 返回路径代价最低、且出口离目标合理的候选
+6. demo 节点构造特殊动作:
+   P_align_in -> P_cross -> P_exit_out
+7. 再调用 Nav2 ComputePathToPose:
+   P_exit_out -> goal
+8. 拼成完整路径并按 0.5 m/s、30 deg/s 播放理想跟踪动画
+```
+
+注意：低墙在 `/map` 里对 Nav2 仍然是障碍，所以 Nav2 不会自己穿墙。穿低墙这一小段是一个显式任务动作，因为标准 costmap 无法表达“只有车头正对并沿法向运动时才允许越过这个障碍”的姿态相关语义。
 
 ## 构建与运行
 
@@ -53,11 +79,17 @@ ros2 run low_wall_nav2_smac_demo low_wall_smac_visualizer \
   -p max_angular_speed_deg:=30.0
 ```
 
+如果已经确认 Nav2 能正常规划，想穷举全部候选：
+
+```bash
+ros2 launch low_wall_nav2_smac_demo demo.launch.py candidate_limit:=0
+```
+
 ## 可视化含义
 
 - 蓝色半透明墙体：西侧 20 cm 低墙。
 - 红色半透明墙体：北、南、东三侧 1 m 高墙。
 - 灰色小球：几何可用的低墙跨越候选点。
 - 绿色小球和绿色半透明走廊：最终选中的跨越位置和正对跨越走廊。
-- 白色/彩色路径：Smac State Lattice 风格规划出的完整 SE(2) 位姿轨迹。
+- 白色/彩色路径：Nav2 Foxy Smac planner 返回的两段路径 + 低墙特殊跨越段。
 - 橙色车体：理想跟踪车辆，会按 `/cmd_vel` 的时间参数化一步步移动。

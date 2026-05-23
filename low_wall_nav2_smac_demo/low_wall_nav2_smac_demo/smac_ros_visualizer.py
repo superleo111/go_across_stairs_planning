@@ -2,6 +2,8 @@ import math
 from typing import Iterable, List, Sequence, Tuple
 
 import rclpy
+from nav2_msgs.action import ComputePathToPose
+from rclpy.action import ActionClient
 from geometry_msgs.msg import Point, PoseStamped, Quaternion, TransformStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
 from rclpy.node import Node
@@ -13,7 +15,10 @@ from visualization_msgs.msg import Marker, MarkerArray
 from .planner_bridge import (
     PlanBundle,
     Pose,
-    build_low_wall_smac_plan,
+    assemble_nav2_low_wall_plan,
+    build_crossing_poses,
+    build_scene_bundle,
+    path_msg_to_poses,
     sample_timed_segments,
 )
 
@@ -59,6 +64,12 @@ class LowWallSmacVisualizer(Node):
         self.declare_parameter("loop", True)
         self.declare_parameter("frame_id", "map")
         self.declare_parameter("base_frame_id", "base_link")
+        self.declare_parameter("planner_action_name", "compute_path_to_pose")
+        self.declare_parameter("planner_id", "GridBased")
+        self.declare_parameter("planner_server_timeout_sec", 30.0)
+        self.declare_parameter("candidate_plan_timeout_sec", 10.0)
+        self.declare_parameter("candidate_limit", 8)
+        self.declare_parameter("map_publish_period_sec", 1.0)
 
         self.frame_id = self.get_parameter("frame_id").value
         self.base_frame_id = self.get_parameter("base_frame_id").value
@@ -76,13 +87,14 @@ class LowWallSmacVisualizer(Node):
         max_angular_speed = math.radians(float(self.get_parameter("max_angular_speed_deg").value))
         self.real_time_factor = float(self.get_parameter("real_time_factor").value)
         self.loop = bool(self.get_parameter("loop").value)
-
-        self.plan = build_low_wall_smac_plan(
-            start_pose=start_pose,
-            goal_point=goal_point,
-            resolution=resolution,
-            max_linear_speed=self.max_linear_speed,
-            max_angular_speed=max_angular_speed,
+        self.planner_id = str(self.get_parameter("planner_id").value)
+        self.planner_action_name = str(self.get_parameter("planner_action_name").value)
+        self.candidate_plan_timeout_sec = float(
+            self.get_parameter("candidate_plan_timeout_sec").value
+        )
+        self.candidate_limit = int(self.get_parameter("candidate_limit").value)
+        self.map_publish_period_sec = max(
+            0.1, float(self.get_parameter("map_publish_period_sec").value)
         )
 
         static_qos = QoSProfile(
@@ -102,11 +114,26 @@ class LowWallSmacVisualizer(Node):
         self.pose_pub = self.create_publisher(PoseStamped, "low_wall_nav2/current_pose", 10)
         self.cmd_pub = self.create_publisher(Twist, "cmd_vel", 10)
         self.tf_broadcaster = TransformBroadcaster(self)
+        self.planner_client = ActionClient(
+            self,
+            ComputePathToPose,
+            self.planner_action_name,
+        )
 
         self.trail: List[Pose] = []
         self.started_at = self.get_clock().now()
 
+        self.scene = build_scene_bundle(start_pose, goal_point, resolution)
+        self.bootstrap_pose = start_pose
+        self.bootstrap_timer = self.create_timer(0.2, self.publish_bootstrap_state)
+        self.map_pub.publish(self.build_map_msg(self.scene))
+        self.publish_tf(start_pose)
+        self.plan = self.build_plan_with_nav2(max_angular_speed)
+        self.bootstrap_timer.cancel()
         self.publish_static_scene()
+        self.static_publish_timer = self.create_timer(
+            self.map_publish_period_sec, self.publish_static_scene
+        )
 
         update_rate = max(1.0, float(self.get_parameter("update_rate").value))
         self.timer = self.create_timer(1.0 / update_rate, self.on_timer)
@@ -137,9 +164,191 @@ class LowWallSmacVisualizer(Node):
         return msg
 
     def publish_static_scene(self) -> None:
-        self.map_pub.publish(self.build_map_msg(self.plan))
+        self.publish_map()
         self.path_pub.publish(self.build_path_msg(self.plan.full_path))
         self.static_marker_pub.publish(self.build_static_markers(self.plan))
+
+    def publish_map(self) -> None:
+        self.map_pub.publish(self.build_map_msg(self.plan))
+
+    def publish_bootstrap_state(self) -> None:
+        self.map_pub.publish(self.build_map_msg(self.scene))
+        self.publish_tf(self.bootstrap_pose)
+
+    def build_plan_with_nav2(self, max_angular_speed: float) -> PlanBundle:
+        server_timeout = float(self.get_parameter("planner_server_timeout_sec").value)
+        self.get_logger().info(
+            f"Waiting for Nav2 planner action server '{self.planner_action_name}'..."
+        )
+        if not self.planner_client.wait_for_server(timeout_sec=server_timeout):
+            raise RuntimeError(
+                "Nav2 planner action server is not available. "
+                "Launch planner_server with the configured Smac global planner."
+            )
+
+        if not self.scene.valid_candidates:
+            dx = self.scene.goal_point[0] - self.scene.start_pose[0]
+            dy = self.scene.goal_point[1] - self.scene.start_pose[1]
+            goal_yaw = math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-6 else self.scene.start_pose[2]
+            goal_pose = (self.scene.goal_point[0], self.scene.goal_point[1], goal_yaw)
+            path = self.compute_nav2_path(self.scene.start_pose, goal_pose)
+            status = "Nav2 Foxy smac_planner/SmacPlanner normal navigation, no low-wall crossing required"
+            return assemble_nav2_low_wall_plan(
+                self.scene,
+                None,
+                path,
+                [],
+                [],
+                self.max_linear_speed,
+                max_angular_speed,
+                status,
+            )
+
+        candidates = sorted(
+            self.scene.valid_candidates,
+            key=lambda candidate: math.hypot(
+                candidate.P_exit_out[0] - self.scene.goal_point[0],
+                candidate.P_exit_out[1] - self.scene.goal_point[1],
+            ),
+        )
+        if self.candidate_limit > 0:
+            candidates = candidates[: self.candidate_limit]
+
+        best_candidate = None
+        best_align_path: List[Pose] = []
+        best_score = float("inf")
+
+        self.get_logger().info(
+            f"Planning to {len(candidates)} low-wall candidates with Nav2 {self.planner_id}..."
+        )
+        for candidate in candidates:
+            self.get_logger().info(
+                f"Requesting Nav2 path to candidate {candidate.id} at y={candidate.y_cross:.2f}"
+            )
+            try:
+                align_path = self.compute_nav2_path(self.scene.start_pose, candidate.P_align_in)
+            except RuntimeError as exc:
+                candidate.status = "INVALID"
+                candidate.reason_if_invalid = str(exc)
+                self.get_logger().warn(
+                    f"Candidate {candidate.id} y={candidate.y_cross:.2f} rejected: {exc}"
+                )
+                continue
+
+            align_cost = self.path_length(align_path)
+            post_cross_distance = math.hypot(
+                candidate.P_exit_out[0] - self.scene.goal_point[0],
+                candidate.P_exit_out[1] - self.scene.goal_point[1],
+            )
+            score = align_cost + self.scene.config.planner.goal_distance_weight * post_cross_distance
+            candidate.alignment_path = align_path
+            candidate.alignment_cost = align_cost
+            candidate.total_cost = score
+            candidate.status = "VALID"
+            if score < best_score:
+                best_score = score
+                best_candidate = candidate
+                best_align_path = align_path
+
+        if best_candidate is None:
+            raise RuntimeError("Nav2 Smac planner could not plan to any crossing candidate")
+
+        crossing_path = build_crossing_poses(best_candidate, self.scene)
+        dx = self.scene.goal_point[0] - best_candidate.P_exit_out[0]
+        dy = self.scene.goal_point[1] - best_candidate.P_exit_out[1]
+        goal_yaw = math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-6 else best_candidate.P_exit_out[2]
+        post_cross_goal = (self.scene.goal_point[0], self.scene.goal_point[1], goal_yaw)
+        post_cross_path = self.compute_nav2_path(best_candidate.P_exit_out, post_cross_goal)
+
+        status = (
+            f"Nav2 Foxy Smac selected y={best_candidate.y_cross:.2f} m, "
+            f"alignment length={best_candidate.alignment_cost:.2f} m, "
+            f"selection score={best_candidate.total_cost:.2f}"
+        )
+        return assemble_nav2_low_wall_plan(
+            self.scene,
+            best_candidate,
+            best_align_path,
+            crossing_path,
+            post_cross_path,
+            self.max_linear_speed,
+            max_angular_speed,
+            status,
+        )
+
+    def compute_nav2_path(self, start: Pose, goal: Pose) -> List[Pose]:
+        goal_msg = ComputePathToPose.Goal()
+        self.bootstrap_pose = start
+        self.publish_tf(start)
+
+        start_msg = self.make_pose_stamped(start)
+        goal_pose_msg = self.make_pose_stamped(goal)
+        if hasattr(goal_msg, "start"):
+            goal_msg.start = start_msg
+            if hasattr(goal_msg, "use_start"):
+                goal_msg.use_start = True
+        elif hasattr(goal_msg, "use_start"):
+            goal_msg.use_start = False
+
+        if hasattr(goal_msg, "goal"):
+            goal_msg.goal = goal_pose_msg
+        elif hasattr(goal_msg, "pose"):
+            goal_msg.pose = goal_pose_msg
+        else:
+            fields = self.describe_action_fields(goal_msg)
+            raise RuntimeError(
+                "ComputePathToPose goal has no supported goal pose field "
+                f"('goal' or 'pose'); available fields: {fields}"
+            )
+
+        goal_msg.planner_id = self.planner_id
+
+        send_future = self.planner_client.send_goal_async(goal_msg)
+        rclpy.spin_until_future_complete(
+            self, send_future, timeout_sec=self.candidate_plan_timeout_sec
+        )
+        if not send_future.done():
+            raise RuntimeError("timed out while sending ComputePathToPose goal")
+
+        goal_handle = send_future.result()
+        if goal_handle is None or not goal_handle.accepted:
+            raise RuntimeError("ComputePathToPose goal was rejected")
+
+        result_future = goal_handle.get_result_async()
+        rclpy.spin_until_future_complete(
+            self, result_future, timeout_sec=self.candidate_plan_timeout_sec
+        )
+        if not result_future.done():
+            raise RuntimeError("timed out waiting for ComputePathToPose result")
+
+        wrapped_result = result_future.result()
+        if wrapped_result is None:
+            raise RuntimeError("ComputePathToPose returned no result")
+
+        path = path_msg_to_poses(wrapped_result.result.path)
+        if len(path) < 2:
+            raise RuntimeError("ComputePathToPose returned an empty path")
+        path[0] = start
+        path[-1] = goal
+        return path
+
+    @staticmethod
+    def describe_action_fields(msg) -> str:
+        if hasattr(msg, "get_fields_and_field_types"):
+            return ", ".join(msg.get_fields_and_field_types().keys())
+        if hasattr(msg, "__slots__"):
+            return ", ".join(slot.lstrip("_") for slot in msg.__slots__)
+        return "unknown"
+
+    @staticmethod
+    def path_length(poses: Sequence[Pose]) -> float:
+        total = 0.0
+        for idx in range(len(poses) - 1):
+            total += math.hypot(
+                poses[idx + 1][0] - poses[idx][0],
+                poses[idx + 1][1] - poses[idx][1],
+            )
+        return total
 
     def build_map_msg(self, plan: PlanBundle) -> OccupancyGrid:
         msg = OccupancyGrid()
@@ -157,7 +366,7 @@ class LowWallSmacVisualizer(Node):
             if height > 0.20:
                 data.append(100)
             elif height > 0.05:
-                data.append(45)
+                data.append(100)
             else:
                 data.append(0)
         msg.data = data
@@ -208,12 +417,12 @@ class LowWallSmacVisualizer(Node):
 
         cfg = plan.config
         s = cfg.scene
-        low_color = rgba(0.1, 0.55, 0.95, 0.38)
-        high_color = rgba(0.72, 0.14, 0.12, 0.55)
+        low_color = rgba(0.0, 0.72, 0.95, 0.52)
+        high_color = rgba(0.88, 0.16, 0.12, 0.68)
         self.add_wall_cube(
             markers,
             1,
-            "walls",
+            "low_wall",
             (-s.wall_width / 2.0, s.inner_length_y / 2.0, s.west_wall_height / 2.0),
             (s.wall_width, s.inner_length_y, s.west_wall_height),
             low_color,
@@ -221,7 +430,7 @@ class LowWallSmacVisualizer(Node):
         self.add_wall_cube(
             markers,
             2,
-            "walls",
+            "high_walls",
             (
                 s.inner_width_x + s.wall_width / 2.0,
                 s.inner_length_y / 2.0,
@@ -233,7 +442,7 @@ class LowWallSmacVisualizer(Node):
         self.add_wall_cube(
             markers,
             3,
-            "walls",
+            "high_walls",
             (
                 (s.inner_width_x + s.wall_width - s.wall_width) / 2.0,
                 -s.wall_width / 2.0,
@@ -245,7 +454,7 @@ class LowWallSmacVisualizer(Node):
         self.add_wall_cube(
             markers,
             4,
-            "walls",
+            "high_walls",
             (
                 (s.inner_width_x + s.wall_width - s.wall_width) / 2.0,
                 s.inner_length_y + s.wall_width / 2.0,
@@ -254,6 +463,28 @@ class LowWallSmacVisualizer(Node):
             (s.inner_width_x + 2.0 * s.wall_width, s.wall_width, s.other_wall_height),
             high_color,
         )
+
+        low_label = self.marker_base(5, "wall_labels", Marker.TEXT_VIEW_FACING)
+        low_label.pose.position = ros_point(
+            -s.wall_width / 2.0,
+            0.5 * s.inner_length_y,
+            s.west_wall_height + 0.18,
+        )
+        low_label.scale.z = 0.16
+        low_label.color = rgba(0.0, 0.9, 1.0, 1.0)
+        low_label.text = "LOW WALL"
+        markers.append(low_label)
+
+        high_label = self.marker_base(6, "wall_labels", Marker.TEXT_VIEW_FACING)
+        high_label.pose.position = ros_point(
+            s.inner_width_x + s.wall_width / 2.0,
+            0.5 * s.inner_length_y,
+            s.other_wall_height + 0.18,
+        )
+        high_label.scale.z = 0.16
+        high_label.color = rgba(1.0, 0.22, 0.16, 1.0)
+        high_label.text = "HIGH WALL"
+        markers.append(high_label)
 
         path_marker = self.marker_base(10, "phase_path", Marker.LINE_LIST)
         path_marker.scale.x = 0.045
@@ -324,7 +555,7 @@ class LowWallSmacVisualizer(Node):
         text.pose.position = ros_point(plan.goal_point[0], plan.goal_point[1] + 0.45, 0.45)
         text.scale.z = 0.18
         text.color = rgba(0.96, 0.96, 0.96, 1.0)
-        text.text = "Smac State Lattice path, ideal tracker"
+        text.text = "Nav2 Foxy Smac path, ideal tracker"
         markers.append(text)
 
         return MarkerArray(markers=markers)

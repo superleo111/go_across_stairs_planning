@@ -25,7 +25,7 @@ setup(
     zip_safe=True,
     maintainer="robot",
     maintainer_email="robot@example.com",
-    description="ROS2 RViz integration demo for low-wall crossing with a Nav2 Smac State Lattice style planner.",
+    description="ROS2 RViz integration demo for low-wall crossing with a Nav2 Smac planner.",
     license="MIT",
     entry_points={
         "console_scripts": [

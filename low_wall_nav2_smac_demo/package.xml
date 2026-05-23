@@ -3,14 +3,20 @@
 <package format="3">
   <name>low_wall_nav2_smac_demo</name>
   <version>0.1.0</version>
-  <description>ROS2 RViz integration demo for low-wall crossing with a Nav2 Smac State Lattice style planner.</description>
+  <description>ROS2 RViz integration demo for low-wall crossing with a Nav2 Smac planner.</description>
   <maintainer email="robot@example.com">robot</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
 
   <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>nav2_costmap_2d</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>nav2_planner</exec_depend>
+  <exec_depend>smac_planner</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>

@@ -61,12 +61,8 @@ from crossing_candidates import (  # noqa: E402
 )
 from crossing_planner import build_crossing_path  # noqa: E402
 from geometry import CollisionChecker, angle_diff, normalize_angle  # noqa: E402
-from lattice_astar import LatticeAStar, plan_to_each_candidate  # noqa: E402
-from lattice_primitives import build_motion_primitives  # noqa: E402
 from map_builder import build_height_map, build_semantic_layers  # noqa: E402
-from post_cross_planner import plan_exit_to_goal  # noqa: E402
 from task_analyzer import TaskType, analyze_task  # noqa: E402
-from trajectory import assemble_full_trajectory  # noqa: E402
 
 
 @dataclass
@@ -82,6 +78,20 @@ class TimedSegment:
     @property
     def duration(self) -> float:
         return self.end_time - self.start_time
+
+
+@dataclass
+class SceneBundle:
+    config: object
+    height_map: np.ndarray
+    xs: np.ndarray
+    ys: np.ndarray
+    checker: CollisionChecker
+    all_candidates: List[CrossingCandidate]
+    valid_candidates: List[CrossingCandidate]
+    start_pose: Pose
+    goal_point: Point
+    task_type: object
 
 
 @dataclass
@@ -106,6 +116,118 @@ class PlanBundle:
         if not self.timed_segments:
             return 0.0
         return self.timed_segments[-1].end_time
+
+
+def build_scene_bundle(start_pose: Pose, goal_point: Point, resolution: float) -> SceneBundle:
+    config = create_default_config(start_pose, goal_point, resolution=resolution)
+    height_map, xs, ys = build_height_map(config)
+    layers = build_semantic_layers(height_map)
+    checker = CollisionChecker(xs, ys, layers, config)
+    task_type = analyze_task(start_pose, goal_point, config)
+
+    all_candidates: List[CrossingCandidate] = []
+    valid_candidates: List[CrossingCandidate] = []
+    if task_type == TaskType.LOW_WALL_CROSSING_REQUIRED:
+        west_wall = extract_low_wall_segments(config)[0]
+        y_samples = sample_crossing_positions(west_wall, config)
+        all_candidates = [
+            build_candidate(idx, y_cross, west_wall, config)
+            for idx, y_cross in enumerate(y_samples)
+        ]
+        valid_candidates = filter_candidates_by_geometry(
+            all_candidates, checker, xs, ys, config
+        )
+
+    return SceneBundle(
+        config=config,
+        height_map=height_map,
+        xs=xs,
+        ys=ys,
+        checker=checker,
+        all_candidates=all_candidates,
+        valid_candidates=valid_candidates,
+        start_pose=start_pose,
+        goal_point=goal_point,
+        task_type=task_type,
+    )
+
+
+def path_msg_to_poses(path_msg) -> List[Pose]:
+    poses: List[Pose] = []
+    for stamped in path_msg.poses:
+        q = stamped.pose.orientation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        poses.append(
+            (
+                float(stamped.pose.position.x),
+                float(stamped.pose.position.y),
+                normalize_angle(yaw),
+            )
+        )
+    return poses
+
+
+def append_segment(
+    full_path: List[Pose],
+    labels: List[str],
+    segment: Sequence[Pose],
+    label: str,
+) -> None:
+    for pose in segment:
+        if (
+            full_path
+            and math.hypot(full_path[-1][0] - pose[0], full_path[-1][1] - pose[1]) < 1e-6
+            and abs(angle_diff(full_path[-1][2], pose[2])) < 1e-6
+        ):
+            continue
+        full_path.append(pose)
+        labels.append(label)
+
+
+def assemble_nav2_low_wall_plan(
+    scene: SceneBundle,
+    best_candidate: Optional[CrossingCandidate],
+    align_path: Sequence[Pose],
+    crossing_path: Sequence[Pose],
+    post_cross_path: Sequence[Pose],
+    max_linear_speed: float,
+    max_angular_speed: float,
+    status_text: str,
+) -> PlanBundle:
+    full_path: List[Pose] = []
+    labels: List[str] = []
+
+    append_segment(full_path, labels, align_path, "ALIGN")
+    append_segment(full_path, labels, crossing_path, "CROSS")
+    append_segment(full_path, labels, post_cross_path, "POST_CROSS")
+
+    timed = time_parameterize_path(full_path, labels, max_linear_speed, max_angular_speed)
+    return PlanBundle(
+        config=scene.config,
+        height_map=scene.height_map,
+        xs=scene.xs,
+        ys=scene.ys,
+        all_candidates=scene.all_candidates,
+        best_candidate=best_candidate,
+        full_path=full_path,
+        labels=labels,
+        timed_segments=timed,
+        start_pose=scene.start_pose,
+        goal_point=scene.goal_point,
+        planner_name="smac_planner/SmacPlanner",
+        expanded_states=0,
+        status_text=status_text,
+    )
+
+
+def build_crossing_poses(candidate: CrossingCandidate, scene: SceneBundle) -> List[Pose]:
+    success, crossing_path, reason = build_crossing_path(candidate, scene.checker, scene.config)
+    if not success:
+        raise RuntimeError(f"selected candidate failed crossing validation: {reason}")
+    return crossing_path
 
 
 def time_parameterize_path(
@@ -187,109 +309,3 @@ def sample_timed_segments(segments: Sequence[TimedSegment], t: float) -> Tuple[P
 
     last = segments[-1]
     return last.pose_b, 0.0, 0.0, "DONE"
-
-
-def build_low_wall_smac_plan(
-    start_pose: Pose,
-    goal_point: Point,
-    resolution: float,
-    max_linear_speed: float,
-    max_angular_speed: float,
-) -> PlanBundle:
-    config = create_default_config(start_pose, goal_point, resolution=resolution)
-    config.velocity.v_nominal = max_linear_speed
-    config.velocity.v_cross = max_linear_speed
-    config.velocity.omega_nominal = max_angular_speed
-
-    height_map, xs, ys = build_height_map(config)
-    layers = build_semantic_layers(height_map)
-    checker = CollisionChecker(xs, ys, layers, config)
-    task_type = analyze_task(start_pose, goal_point, config)
-
-    all_candidates: List[CrossingCandidate] = []
-    best_candidate: Optional[CrossingCandidate] = None
-    expanded_states = 0
-
-    if task_type != TaskType.LOW_WALL_CROSSING_REQUIRED:
-        success, path, reason = plan_exit_to_goal(start_pose, goal_point, checker, config)
-        if not success:
-            raise RuntimeError(f"normal navigation failed: {reason}")
-        labels = ["NORMAL"] * len(path)
-        timed = time_parameterize_path(path, labels, max_linear_speed, max_angular_speed)
-        return PlanBundle(
-            config=config,
-            height_map=height_map,
-            xs=xs,
-            ys=ys,
-            all_candidates=[],
-            best_candidate=None,
-            full_path=path,
-            labels=labels,
-            timed_segments=timed,
-            start_pose=start_pose,
-            goal_point=goal_point,
-            planner_name="nav2_smac_planner/SmacPlannerLattice-compatible",
-            expanded_states=0,
-            status_text="normal navigation, no low-wall crossing required",
-        )
-
-    west_wall = extract_low_wall_segments(config)[0]
-    y_samples = sample_crossing_positions(west_wall, config)
-    all_candidates = [
-        build_candidate(idx, y_cross, west_wall, config)
-        for idx, y_cross in enumerate(y_samples)
-    ]
-    valid_candidates = filter_candidates_by_geometry(
-        all_candidates, checker, xs, ys, config
-    )
-
-    primitives = build_motion_primitives(config)
-    lattice = LatticeAStar(xs, ys, checker, primitives, config)
-    success, best_candidate, all_candidates = plan_to_each_candidate(
-        lattice, start_pose, valid_candidates, goal_point, config
-    )
-    expanded_states = sum(candidate.expanded_states for candidate in all_candidates)
-
-    if not success or best_candidate is None:
-        raise RuntimeError("no feasible Smac-style lattice alignment path to any crossing candidate")
-
-    success_cross, crossing_path, cross_reason = build_crossing_path(
-        best_candidate, checker, config
-    )
-    if not success_cross:
-        raise RuntimeError(f"selected candidate failed crossing validation: {cross_reason}")
-
-    success_post, post_cross_path, post_reason = plan_exit_to_goal(
-        best_candidate.P_exit_out, goal_point, checker, config
-    )
-    if not success_post:
-        raise RuntimeError(f"cannot navigate from wall exit to final goal: {post_reason}")
-
-    full_path, labels = assemble_full_trajectory(
-        best_candidate.alignment_path,
-        crossing_path,
-        post_cross_path,
-    )
-    timed = time_parameterize_path(full_path, labels, max_linear_speed, max_angular_speed)
-    status_text = (
-        f"selected crossing y={best_candidate.y_cross:.2f} m, "
-        f"alignment cost={best_candidate.alignment_cost:.2f}, "
-        f"total cost={best_candidate.total_cost:.2f}"
-    )
-
-    return PlanBundle(
-        config=config,
-        height_map=height_map,
-        xs=xs,
-        ys=ys,
-        all_candidates=all_candidates,
-        best_candidate=best_candidate,
-        full_path=full_path,
-        labels=labels,
-        timed_segments=timed,
-        start_pose=start_pose,
-        goal_point=goal_point,
-        planner_name="nav2_smac_planner/SmacPlannerLattice-compatible",
-        expanded_states=expanded_states,
-        status_text=status_text,
-    )
