@@ -1,4 +1,8 @@
-# oriented_field_demo 当前实现总结
+# 注意
+
+本文档记录的是第一版 4 朝向 SE(2) A* 方案，已不是当前代码实现。当前实现请以 `README.md` 和 `第二版修改目标.md` 为准：默认 planner 已升级为 16 朝向 Hybrid-A* Lite，并使用 footprint terrain risk、heading-gradient alignment cost 和 turning-on-terrain cost。
+
+# oriented_field_demo 第一版实现总结
 
 这份文档总结 `src_mr/oriented_field_demo` 这个 demo 当前是怎么实现的，重点覆盖输入输出、地图生成、代价设计、碰撞检查、搜索流程和可视化发布。当前代码是一个轻量级 ROS2 Python demo，用于验证：
 

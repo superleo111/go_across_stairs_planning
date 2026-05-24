@@ -1,6 +1,6 @@
 # Oriented Field Demo
 
-这个 demo 用纯 Python 手写一个 4 朝向 SE(2) A*，验证“二维高度图 -> 四方向各向异性代价场 -> 姿态相关搜索”的低墙跨越方案。它不调用 Nav2 planner，也不依赖 `planner_server`；RViz 只负责显示地图、代价场、路径和车辆运动。
+这个 demo 用纯 Python 实现一个 16 朝向 Hybrid-A* Lite，验证“二维高度图 -> footprint 地形风险积分 -> 连续姿态搜索”的低墙跨越方案。它不调用 Nav2 planner，也不依赖 `planner_server`；RViz 只负责显示地图、代价层、路径和车辆运动。
 
 ## 核心思路
 
@@ -10,50 +10,55 @@
 height_map[y, x] = absolute_height
 ```
 
-每个栅格会生成两类代价：
+第二版只把超过车辆能力的高墙作为硬约束：
 
 ```text
-attribute_cost[x, y]
-directional_cost[x, y, direction]
+height > lethal_height_threshold
 ```
 
-其中 `direction` 有四个：
+低墙、台阶边缘、平台边缘和斜坡边缘不再被禁止接触，而是转成软代价：
 
 ```text
-0: EAST
-1: NORTH
-2: WEST
-3: SOUTH
+height_cost
+gradient_x / gradient_y / gradient_mag
+slope_cost
+terrain_risk
+heading-gradient alignment cost
+turning-on-terrain cost
 ```
 
-搜索状态是：
+搜索状态保存连续 pose：
 
 ```text
-state = (grid_i, grid_j, dir)
+pose = (x, y, theta)
 ```
 
-动作只有四种：
+哈希和判重时离散为：
 
 ```text
-ROTATE_LEFT
-ROTATE_RIGHT
-FORWARD
-BACKWARD
+state_key = (grid_i, grid_j, theta_bin)
+theta_bins = 16
+theta_step = 22.5 deg
 ```
 
-移动边代价为：
+动作原语包括：
 
 ```text
-motion_cost
-+ attribute_cost[next_cell]
-+ directional_cost[current_cell, move_direction]
+FORWARD_STRAIGHT
+FORWARD_LEFT
+FORWARD_RIGHT
+BACKWARD_STRAIGHT
+BACKWARD_LEFT
+BACKWARD_RIGHT
+ROTATE_LEFT_SMALL
+ROTATE_RIGHT_SMALL
 ```
 
-高墙是硬障碍，footprint 碰到高墙就非法；低墙不是硬障碍，而是通过高度属性代价和方向梯度代价影响搜索。
+每条 motion primitive 会采样多个 pose。采样点如果 footprint 覆盖高墙，边非法；如果覆盖低墙或边缘，只累加 footprint 下的 terrain risk、姿态-梯度对齐代价和地形相关转向代价。
 
 ## 默认场景
 
-默认场景和低墙跨越任务一致，但西侧低墙加宽为 `0.5m`：
+默认场景和低墙跨越任务一致，西侧低墙宽 `0.5m`：
 
 ```text
 内部空地:  x in [0.0, 5.0], y in [0.0, 8.0]
@@ -70,6 +75,17 @@ goal_point = (-1.2, 4.0)
 resolution = 0.10m
 ```
 
+`start_dir` 仍然用四方向枚举作为外部参数：
+
+```text
+0 EAST
+1 NORTH
+2 WEST
+3 SOUTH
+```
+
+内部会转换成连续 yaw。
+
 ## 文件结构
 
 ```text
@@ -77,9 +93,9 @@ oriented_field_demo/
 ├── oriented_field_demo/
 │   ├── config.py        # 场景、车辆、代价、搜索和可视化参数
 │   ├── map_builder.py   # 默认高度图生成
-│   ├── cost_field.py    # attribute cost 和四方向 directional cost
-│   ├── geometry.py      # footprint 和高墙碰撞检查
-│   ├── planner.py       # 4 朝向 SE(2) A*
+│   ├── cost_field.py    # 高度、梯度、坡度和 terrain risk 代价层
+│   ├── geometry.py      # footprint 高墙碰撞检查和 terrain risk 查询
+│   ├── planner.py       # 16 朝向 Hybrid-A* Lite
 │   ├── main_offline.py  # 离线验证入口
 │   └── ros_node.py      # ROS2/RViz 可视化节点
 ├── launch/
@@ -104,15 +120,6 @@ python3 -m oriented_field_demo.main_offline --no-plot
 ```bash
 PYTHONPATH=src_mr/oriented_field_demo \
 python3 -m oriented_field_demo.main_offline
-```
-
-默认成功输出应包含类似信息：
-
-```text
-directional shape: (85, 73, 4)
-success: True
-path poses: 45
-expanded states: 8933
 ```
 
 ## ROS2 + RViz 运行
@@ -140,15 +147,6 @@ ros2 launch oriented_field_demo demo.launch.py \
   resolution:=0.10
 ```
 
-`start_dir` 取值：
-
-```text
-0 EAST
-1 NORTH
-2 WEST
-3 SOUTH
-```
-
 ## RViz 话题
 
 ```text
@@ -166,15 +164,13 @@ ros2 launch oriented_field_demo demo.launch.py \
 - `height_map`：高度图，低墙和高墙按高度映射为灰度。
 - `static_markers`：0.5m 宽西侧低墙、其他三面高墙、起点、目标和规划路径。
 - `dynamic_markers`：沿路径播放的车辆实体和 footprint。
-- `oriented_field_markers`：EAST/NORTH/WEST/SOUTH 四张方向代价热力图，平铺显示在场景右侧。
+- `oriented_field_markers`：height/slope/terrain risk/gradient magnitude 热力图，平铺显示在场景右侧。
 
 ## 当前局限
 
-这个 demo 是第一版验证工具，不是完整 Nav2 SmacPlanner 复刻：
+这个 demo 是第二版验证工具，不是完整 Nav2 SmacPlanner 复刻：
 
-- 只有 4 个朝向，不是 32 heading bins。
-- 动作是栅格前进、后退和 90 度原地转向。
-- 方向代价来自相邻格子的高度差，还没有做边缘法向、坡度、粗糙度或轮胎接触建模。
-- 低墙不做硬碰撞，只通过代价影响路径选择。
-
-后续可以在这个基础上扩展到 8 方向或 32 heading bins，并把方向代价从高度差升级为 footprint 接触代价。
+- 只做 16 heading bins，不含解析扩展和完整车辆运动学约束。
+- 原地小角度旋转仍然允许，只通过 terrain risk 和 turn cost 抑制。
+- 平台上表面暂时仍有绝对高度代价，后续可以区分“可通行平台表面”和“平台边缘”。
+- terrain risk 使用 footprint 覆盖区域的 max，效果明显但偏保守。

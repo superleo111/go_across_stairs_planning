@@ -7,7 +7,8 @@ from .config import (
     DEFAULT_GOAL_POINT,
     DEFAULT_RESOLUTION,
     DEFAULT_START_POSE,
-    DIRECTION_NAMES,
+    DIR_TO_THETA,
+    NORTH,
     Point,
     Pose,
     create_default_config,
@@ -18,7 +19,8 @@ from .planner import plan
 
 
 def parse_pose(values) -> Pose:
-    return (float(values[0]), float(values[1]), int(values[2]))
+    direction = int(round(float(values[2]))) % 4
+    return (float(values[0]), float(values[1]), DIR_TO_THETA[direction])
 
 
 def parse_point(values) -> Point:
@@ -27,13 +29,13 @@ def parse_point(values) -> Point:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Four-direction anisotropic field SE(2) A* demo."
+        description="16-heading Hybrid-A* Lite anisotropic terrain-cost demo."
     )
     parser.add_argument(
         "--start",
         type=float,
         nargs=3,
-        default=DEFAULT_START_POSE,
+        default=(DEFAULT_START_POSE[0], DEFAULT_START_POSE[1], NORTH),
         metavar=("X", "Y", "DIR"),
         help="start pose with DIR: 0=EAST, 1=NORTH, 2=WEST, 3=SOUTH",
     )
@@ -69,15 +71,14 @@ def maybe_plot(height_map, xs, ys, cost_field, result, start_pose, goal_point, o
     extent = [float(xs[0]), float(xs[-1]), float(ys[0]), float(ys[-1])]
     axes[0, 0].imshow(height_map, origin="lower", extent=extent)
     axes[0, 0].set_title("height_map")
-    axes[0, 1].imshow(cost_field.attribute_cost_map, origin="lower", extent=extent)
-    axes[0, 1].set_title("attribute_cost")
-
-    for offset, direction in enumerate([0, 1, 2, 3]):
-        ax = axes[(offset + 2) // 3, (offset + 2) % 3]
-        layer = cost_field.directional_cost_map[:, :, direction]
-        finite = np.where(layer >= 1.0e8, np.nan, layer)
-        ax.imshow(finite, origin="lower", extent=extent)
-        ax.set_title(f"directional {DIRECTION_NAMES[direction]}")
+    axes[0, 1].imshow(cost_field.height_cost_map, origin="lower", extent=extent)
+    axes[0, 1].set_title("height_cost")
+    axes[0, 2].imshow(cost_field.slope_cost_map, origin="lower", extent=extent)
+    axes[0, 2].set_title("slope_cost")
+    axes[1, 0].imshow(cost_field.terrain_risk_map, origin="lower", extent=extent)
+    axes[1, 0].set_title("terrain_risk")
+    axes[1, 1].imshow(result.visited_heatmap, origin="lower", extent=extent)
+    axes[1, 1].set_title("visited")
 
     ax = axes[1, 2]
     ax.imshow(height_map, origin="lower", extent=extent)
@@ -107,8 +108,9 @@ def main() -> int:
     print(f"  size: {len(xs)} x {len(ys)} cells")
     print(f"  west wall width: {config.scene.west_wall_width:.2f} m")
     print("Cost field:")
-    print(f"  attribute shape: {cost_field.attribute_cost_map.shape}")
-    print(f"  directional shape: {cost_field.directional_cost_map.shape}")
+    print(f"  height cost shape: {cost_field.height_cost_map.shape}")
+    print(f"  gradient shape: {cost_field.gradient_mag_map.shape}")
+    print(f"  terrain risk shape: {cost_field.terrain_risk_map.shape}")
     print(f"  lethal cells: {int(np.count_nonzero(cost_field.lethal_map))}")
     print("Planning:")
     print(f"  success: {result.success}")

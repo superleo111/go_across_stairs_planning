@@ -13,11 +13,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from .config import (
     DIR_TO_THETA,
-    DIRECTION_NAMES,
-    EAST,
     NORTH,
-    SOUTH,
-    WEST,
     Config,
     Pose,
     create_default_config,
@@ -74,7 +70,7 @@ class OrientedFieldDemoNode(Node):
         start_pose = (
             float(self.get_parameter("start_x").value),
             float(self.get_parameter("start_y").value),
-            int(self.get_parameter("start_dir").value) % 4,
+            DIR_TO_THETA[int(self.get_parameter("start_dir").value) % 4],
         )
         goal_point = (
             float(self.get_parameter("goal_x").value),
@@ -142,7 +138,7 @@ class OrientedFieldDemoNode(Node):
         msg.header.frame_id = self.frame_id
         msg.header.stamp = self.stamp_now()
         msg.pose.position = ros_point(pose[0], pose[1], 0.0)
-        msg.pose.orientation = yaw_to_quaternion(DIR_TO_THETA[pose[2]])
+        msg.pose.orientation = yaw_to_quaternion(pose[2])
         return msg
 
     def marker_base(self, marker_id: int, ns: str, marker_type: int) -> Marker:
@@ -247,7 +243,7 @@ class OrientedFieldDemoNode(Node):
 
         start = self.marker_base(10, "start", Marker.ARROW)
         start.pose.position = ros_point(self.config.start_pose[0], self.config.start_pose[1], 0.15)
-        start.pose.orientation = yaw_to_quaternion(DIR_TO_THETA[self.config.start_pose[2]])
+        start.pose.orientation = yaw_to_quaternion(self.config.start_pose[2])
         start.scale.x = 0.42
         start.scale.y = 0.08
         start.scale.z = 0.08
@@ -282,10 +278,15 @@ class OrientedFieldDemoNode(Node):
         reset = self.marker_base(0, "field_reset", Marker.CUBE)
         reset.action = Marker.DELETEALL
         markers.append(reset)
-        directions = [EAST, NORTH, WEST, SOUTH]
-        finite_values = self.cost_field.directional_cost_map[
-            self.cost_field.directional_cost_map < self.config.cost.inf
+        layers = [
+            ("height_cost", self.cost_field.height_cost_map),
+            ("slope_cost", self.cost_field.slope_cost_map),
+            ("terrain_risk", self.cost_field.terrain_risk_map),
+            ("gradient_mag", self.cost_field.gradient_mag_map),
         ]
+        finite_values = np.concatenate(
+            [layer[np.isfinite(layer)].reshape(-1) for _, layer in layers]
+        )
         vmax = float(np.max(finite_values)) if finite_values.size else 1.0
         width = float(self.xs[-1] - self.xs[0] + self.config.map.resolution)
         height = float(self.ys[-1] - self.ys[0] + self.config.map.resolution)
@@ -293,20 +294,19 @@ class OrientedFieldDemoNode(Node):
         origin_y = float(self.ys[0])
         gap = self.config.visualization.field_tile_gap
 
-        for idx, direction in enumerate(directions):
+        for idx, (name, layer) in enumerate(layers):
             col = idx % 2
             row = idx // 2
             tile_x = origin_x + col * (width + gap)
             tile_y = origin_y + row * (height + gap)
-            cube_list = self.marker_base(100 + direction, "directional_cost", Marker.CUBE_LIST)
+            cube_list = self.marker_base(100 + idx, "terrain_cost", Marker.CUBE_LIST)
             cube_list.scale.x = float(self.config.map.resolution)
             cube_list.scale.y = float(self.config.map.resolution)
             cube_list.scale.z = 0.035
-            layer = self.cost_field.directional_cost_map[:, :, direction]
             for i, y in enumerate(self.ys):
                 for j, x in enumerate(self.xs):
                     value = float(layer[i, j])
-                    if value >= self.config.cost.inf:
+                    if not math.isfinite(value) or value >= self.config.cost.inf:
                         continue
                     cube_list.points.append(
                         ros_point(tile_x + (float(x) - float(self.xs[0])), tile_y + (float(y) - float(self.ys[0])), 0.025)
@@ -314,11 +314,11 @@ class OrientedFieldDemoNode(Node):
                     cube_list.colors.append(self.color_for_cost(value, vmax))
             markers.append(cube_list)
 
-            label = self.marker_base(200 + direction, "directional_cost_labels", Marker.TEXT_VIEW_FACING)
+            label = self.marker_base(200 + idx, "terrain_cost_labels", Marker.TEXT_VIEW_FACING)
             label.pose.position = ros_point(tile_x + 0.5 * width, tile_y + height + 0.35, 0.12)
             label.scale.z = 0.22
             label.color = rgba(1.0, 1.0, 1.0, 1.0)
-            label.text = DIRECTION_NAMES[direction]
+            label.text = name
             markers.append(label)
         return MarkerArray(markers=markers)
 
@@ -334,7 +334,7 @@ class OrientedFieldDemoNode(Node):
 
         vehicle = self.marker_base(1, "vehicle", Marker.CUBE)
         vehicle.pose.position = ros_point(pose[0], pose[1], 0.10)
-        vehicle.pose.orientation = yaw_to_quaternion(DIR_TO_THETA[pose[2]])
+        vehicle.pose.orientation = yaw_to_quaternion(pose[2])
         vehicle.scale.x = float(self.config.vehicle.length)
         vehicle.scale.y = float(self.config.vehicle.width)
         vehicle.scale.z = 0.14
@@ -356,7 +356,7 @@ class OrientedFieldDemoNode(Node):
         msg.transform.translation.x = float(pose[0])
         msg.transform.translation.y = float(pose[1])
         msg.transform.translation.z = 0.0
-        msg.transform.rotation = yaw_to_quaternion(DIR_TO_THETA[pose[2]])
+        msg.transform.rotation = yaw_to_quaternion(pose[2])
         self.tf_broadcaster.sendTransform(msg)
 
     def publish_static_visualization(self) -> None:
