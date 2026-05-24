@@ -156,6 +156,8 @@ ros2 launch oriented_field_demo demo.launch.py \
 /oriented_field_demo/static_markers          visualization_msgs/MarkerArray
 /oriented_field_demo/dynamic_markers         visualization_msgs/MarkerArray
 /oriented_field_demo/oriented_field_markers  visualization_msgs/MarkerArray
+/oriented_field_demo/search_cost_markers     visualization_msgs/MarkerArray
+/oriented_field_demo/search_path_markers     visualization_msgs/MarkerArray
 /tf                                          map -> base_link
 ```
 
@@ -165,6 +167,8 @@ ros2 launch oriented_field_demo demo.launch.py \
 - `static_markers`：0.5m 宽西侧低墙、其他三面高墙、起点、目标和规划路径。
 - `dynamic_markers`：沿路径播放的车辆实体和 footprint。
 - `oriented_field_markers`：height/slope/terrain risk/gradient magnitude 热力图，平铺显示在场景右侧。
+- `search_cost_markers`：按 Hybrid-A* 搜索展开顺序播放的代价分项图；方向无关项只显示单图，方向相关项按 E/N/W/S 展开。
+- `search_path_markers`：最终路径随搜索展开逐步显现的黄色线，单独发布，便于在 RViz 中独立开关。
 
 ## 当前局限
 

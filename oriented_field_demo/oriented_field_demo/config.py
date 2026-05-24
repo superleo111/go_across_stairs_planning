@@ -120,6 +120,10 @@ class VisualizationConfig:
     base_frame_id: str = "base_link"  # 车辆 base 坐标系名称
     map_publish_period_sec: float = 1.0  # 静态地图/marker 重发周期，单位 s
     field_tile_gap: float = 0.7  # 多个代价场可视化平铺之间的间隔，单位 m
+    search_cost_steps_per_sec: float = 260.0  # 搜索代价图播放速度，单位 search step/s
+    search_cost_tile_scale: float = 0.45  # 搜索代价小图相对原始地图的缩放
+    search_cost_tile_gap: float = 0.65  # 搜索代价小图之间的间隔，单位 m
+    search_cost_origin_margin: float = 1.4  # 搜索代价图和原始地图之间的间隔，单位 m
 
 
 @dataclass

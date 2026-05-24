@@ -16,7 +16,7 @@ Visualization Manager:
         Value: Lines
       Name: Grid
       Plane: XY
-      Plane Cell Count: 30
+      Plane Cell Count: 70
     - Class: rviz_default_plugins/Map
       Enabled: true
       Name: Height Map
@@ -48,6 +48,16 @@ Visualization Manager:
       Name: Directional Cost Fields
       Topic:
         Value: /oriented_field_demo/oriented_field_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Search Cost Markers
+      Topic:
+        Value: /oriented_field_demo/search_cost_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Search Path Markers
+      Topic:
+        Value: /oriented_field_demo/search_path_markers
     - Class: rviz_default_plugins/TF
       Enabled: true
       Name: TF
@@ -64,10 +74,10 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 18
+      Distance: 34
       Focal Point:
-        X: 4
-        Y: 5
+        X: 14
+        Y: 11
         Z: 0
       Name: Current View
       Pitch: 1.2

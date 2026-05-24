@@ -26,6 +26,32 @@ class MotionPrimitive:
 
 
 @dataclass
+class TransitionCostBreakdown:
+    total_cost: float
+    height_cost: float
+    gradient_cost: float
+    terrain_risk: float
+    alignment_cost: float
+    turn_terrain_cost: float
+    low_wall_crossing_heading_cost: float
+
+
+@dataclass
+class SearchCostEvent:
+    step: int
+    state: State
+    pose: Pose
+    parent_event_index: Optional[int]
+    total_cost: float
+    height_cost: float
+    gradient_cost: float
+    terrain_risk: float
+    alignment_cost: float
+    turn_terrain_cost: float
+    low_wall_crossing_heading_cost: float
+
+
+@dataclass
 class PlanningResult:
     success: bool
     path: List[Pose]
@@ -33,6 +59,9 @@ class PlanningResult:
     expanded_states: int
     reason: str
     visited_heatmap: np.ndarray
+    search_events: List[SearchCostEvent]
+    best_paths_by_step: List[List[Pose]]
+    final_path_reveal_steps: List[int]
 
 
 def normalize_theta(theta: float) -> float:
@@ -121,6 +150,19 @@ class OrientedFieldPlanner:
             current = parent[current]
         states.reverse()
         return [pose_by_state[item] for item in states]
+
+    def reconstruct_state_path(
+        self,
+        state: State,
+        parent: Dict[State, Optional[State]],
+    ) -> List[State]:
+        states: List[State] = []
+        current: Optional[State] = state
+        while current is not None:
+            states.append(current)
+            current = parent[current]
+        states.reverse()
+        return states
 
     def rollout_primitive(self, pose: Pose, primitive: MotionPrimitive) -> List[Pose]:
         x, y, theta = pose
@@ -223,21 +265,40 @@ class OrientedFieldPlanner:
         normalized_error = yaw_error / max(0.5 * math.pi, 1.0e-9)
         return self.config.cost.w_low_wall_crossing_heading * normalized_error * normalized_error
 
-    def transition_cost(self, pose: Pose, primitive: MotionPrimitive) -> Tuple[float, Optional[Pose]]:
+    def map_cost_components(self, pose: Pose) -> Tuple[float, float, float]:
+        x, y, _ = pose
+        i = grid_index(y, self.ys, self.config.map.resolution)
+        j = grid_index(x, self.xs, self.config.map.resolution)
+        if i is None or j is None:
+            return self.config.cost.inf, self.config.cost.inf, self.config.cost.inf
+        height_cost = float(self.cost_field.height_cost_map[i, j])
+        gradient_cost = float(
+            (self.config.cost.w_slope + self.config.cost.w_grad)
+            * self.cost_field.gradient_mag_map[i, j]
+        )
+        terrain_risk = float(self.cost_field.terrain_risk_map[i, j])
+        return height_cost, gradient_cost, terrain_risk
+
+    def transition_cost(
+        self, pose: Pose, primitive: MotionPrimitive
+    ) -> Tuple[float, Optional[Pose], Optional[TransitionCostBreakdown]]:
         sampled_poses = self.rollout_primitive(pose, primitive)
         if not sampled_poses:
-            return self.config.cost.inf, None
+            return self.config.cost.inf, None, None
 
         risk_values: List[float] = []
         align_values: List[float] = []
+        low_wall_values: List[float] = []
         for sampled_pose in sampled_poses:
             if not self.checker.is_pose_valid(sampled_pose):
-                return self.config.cost.inf, None
+                return self.config.cost.inf, None, None
             align_cost = self.heading_gradient_alignment_cost(sampled_pose)
             if align_cost >= self.config.cost.inf:
-                return self.config.cost.inf, None
+                return self.config.cost.inf, None, None
+            low_wall_cost = self.low_wall_crossing_heading_cost(sampled_pose)
             risk_values.append(self.checker.footprint_terrain_risk(sampled_pose, mode="max"))
-            align_values.append(align_cost + self.low_wall_crossing_heading_cost(sampled_pose))
+            align_values.append(align_cost)
+            low_wall_values.append(low_wall_cost)
 
         travel_length = abs(primitive.length)
         angle_units = abs(primitive.delta_theta) / max(self.theta_step, 1.0e-9)
@@ -252,31 +313,67 @@ class OrientedFieldPlanner:
 
         sample_weight = measure / len(sampled_poses)
         terrain_integral = sum(
-            (risk + align) * sample_weight
-            for risk, align in zip(risk_values, align_values)
+            (risk + align + low_wall) * sample_weight
+            for risk, align, low_wall in zip(risk_values, align_values, low_wall_values)
         )
         edge_cost += terrain_integral
 
+        turn_terrain_cost = 0.0
         if abs(primitive.delta_theta) > 1.0e-9:
             turn_risk = max(risk_values) if risk_values else 0.0
-            edge_cost += self.config.cost.w_turn_terrain * turn_risk * angle_units
+            turn_terrain_cost = self.config.cost.w_turn_terrain * turn_risk * angle_units
+            edge_cost += turn_terrain_cost
             if not primitive.is_in_place_rotation:
                 edge_cost += self.config.cost.w_curvature * angle_units
 
         if primitive.is_reverse:
             edge_cost *= self.config.cost.w_reverse
 
-        return edge_cost, sampled_poses[-1]
+        next_pose = sampled_poses[-1]
+        height_cost, gradient_cost, terrain_risk = self.map_cost_components(next_pose)
+        breakdown = TransitionCostBreakdown(
+            total_cost=edge_cost,
+            height_cost=height_cost,
+            gradient_cost=gradient_cost,
+            terrain_risk=terrain_risk,
+            alignment_cost=align_values[-1] if align_values else 0.0,
+            turn_terrain_cost=turn_terrain_cost,
+            low_wall_crossing_heading_cost=low_wall_values[-1] if low_wall_values else 0.0,
+        )
+        return edge_cost, next_pose, breakdown
 
     def plan(self, start_pose: Pose, goal_point: Point) -> PlanningResult:
         self.active_goal_point = goal_point
         start_pose = (start_pose[0], start_pose[1], normalize_theta(start_pose[2]))
         start_state = self.pose_to_state(start_pose)
         visited_heatmap = np.zeros_like(self.height_map, dtype=float)
+        search_events: List[SearchCostEvent] = []
+        best_paths_by_step: List[List[Pose]] = [list([start_pose])]
+        final_path_reveal_steps: List[int] = []
         if start_state is None:
-            return PlanningResult(False, [], math.inf, 0, "start outside map", visited_heatmap)
+            return PlanningResult(
+                False,
+                [],
+                math.inf,
+                0,
+                "start outside map",
+                visited_heatmap,
+                search_events,
+                best_paths_by_step,
+                final_path_reveal_steps,
+            )
         if not self.checker.is_pose_valid(start_pose):
-            return PlanningResult(False, [], math.inf, 0, "start pose collides with high wall", visited_heatmap)
+            return PlanningResult(
+                False,
+                [],
+                math.inf,
+                0,
+                "start pose collides with high wall",
+                visited_heatmap,
+                search_events,
+                best_paths_by_step,
+                final_path_reveal_steps,
+            )
 
         open_heap: List[Tuple[float, int, State]] = []
         counter = 0
@@ -292,13 +389,25 @@ class OrientedFieldPlanner:
         parent: Dict[State, Optional[State]] = {start_state: None}
         pose_by_state: Dict[State, Pose] = {start_state: start_pose}
         g_cost: Dict[State, float] = {start_state: 0.0}
+        best_event_index_by_state: Dict[State, Optional[int]] = {start_state: None}
+        expanded_step_by_state: Dict[State, int] = {}
         closed = set()
         iterations = 0
 
         while open_heap:
             iterations += 1
             if iterations > self.config.planner.max_iterations:
-                return PlanningResult(False, [], math.inf, len(closed), "iteration limit", visited_heatmap)
+                return PlanningResult(
+                    False,
+                    [],
+                    math.inf,
+                    len(closed),
+                    "iteration limit",
+                    visited_heatmap,
+                    search_events,
+                    best_paths_by_step,
+                    final_path_reveal_steps,
+                )
 
             _, _, current = heapq.heappop(open_heap)
             if current in closed:
@@ -306,20 +415,31 @@ class OrientedFieldPlanner:
             closed.add(current)
             visited_heatmap[current[0], current[1]] += 1.0
             current_pose = pose_by_state[current]
+            expanded_step_by_state[current] = len(closed)
+            best_paths_by_step.append(self.reconstruct_path(current, parent, pose_by_state))
 
             if self.is_goal_reached(current_pose, goal_point):
+                path_states = self.reconstruct_state_path(current, parent)
+                path = [pose_by_state[item] for item in path_states]
+                reveal_steps = [
+                    0 if index == 0 else expanded_step_by_state.get(state, len(closed))
+                    for index, state in enumerate(path_states)
+                ]
                 return PlanningResult(
                     True,
-                    self.reconstruct_path(current, parent, pose_by_state),
+                    path,
                     g_cost[current],
                     len(closed),
                     "",
                     visited_heatmap,
+                    search_events,
+                    best_paths_by_step,
+                    reveal_steps,
                 )
 
             for primitive in self.primitives:
-                step_cost, next_pose = self.transition_cost(current_pose, primitive)
-                if next_pose is None or step_cost >= self.config.cost.inf:
+                step_cost, next_pose, breakdown = self.transition_cost(current_pose, primitive)
+                if next_pose is None or breakdown is None or step_cost >= self.config.cost.inf:
                     continue
                 next_state = self.pose_to_state(next_pose)
                 if next_state is None or next_state in closed:
@@ -329,6 +449,23 @@ class OrientedFieldPlanner:
                     g_cost[next_state] = tentative_g
                     parent[next_state] = current
                     pose_by_state[next_state] = next_pose
+                    parent_event_index = best_event_index_by_state.get(current)
+                    search_events.append(
+                        SearchCostEvent(
+                            step=len(closed),
+                            state=next_state,
+                            pose=next_pose,
+                            parent_event_index=parent_event_index,
+                            total_cost=breakdown.total_cost,
+                            height_cost=breakdown.height_cost,
+                            gradient_cost=breakdown.gradient_cost,
+                            terrain_risk=breakdown.terrain_risk,
+                            alignment_cost=breakdown.alignment_cost,
+                            turn_terrain_cost=breakdown.turn_terrain_cost,
+                            low_wall_crossing_heading_cost=breakdown.low_wall_crossing_heading_cost,
+                        )
+                    )
+                    best_event_index_by_state[next_state] = len(search_events) - 1
                     counter += 1
                     f_cost = tentative_g + (
                         self.config.planner.heuristic_weight
@@ -336,7 +473,17 @@ class OrientedFieldPlanner:
                     )
                     heapq.heappush(open_heap, (f_cost, counter, next_state))
 
-        return PlanningResult(False, [], math.inf, len(closed), "open set exhausted", visited_heatmap)
+        return PlanningResult(
+            False,
+            [],
+            math.inf,
+            len(closed),
+            "open set exhausted",
+            visited_heatmap,
+            search_events,
+            best_paths_by_step,
+            final_path_reveal_steps,
+        )
 
 
 def plan(
